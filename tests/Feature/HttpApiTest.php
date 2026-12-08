@@ -78,6 +78,38 @@ it('accepts form submissions over HTTP', function (): void {
     ]);
 });
 
+it('accepts managed single and multiple file fields over HTTP', function (): void {
+    Storage::fake('local');
+    config()->set('formforge.uploads.mode', 'managed');
+    config()->set('formforge.uploads.disk', 'local');
+
+    $key = 'multipart_http_' . Str::lower(Str::random(8));
+
+    Form::define($key)
+        ->version('1')
+        ->text('name')->required()
+        ->file('documents')->multiple()->required()
+        ->file('attachment')->required();
+
+    foreach ([1, 2] as $count) {
+        $files = [];
+        for ($index = 0; $index < $count; $index++) {
+            $files[] = UploadedFile::fake()->create("document{$index}.txt", 1, 'text/plain');
+        }
+
+        $response = $this->post("/api/formforge/v1/forms/{$key}/submit", [
+            'payload' => ['name' => 'Evan'],
+            'documents' => $files,
+            'attachment' => UploadedFile::fake()->create('attachment.txt', 1, 'text/plain'),
+        ])->assertCreated()
+            ->assertJsonPath('data.payload.name', 'Evan')
+            ->assertJsonCount($count, 'data.payload.documents');
+
+        expect($response->json('data.payload.attachment'))->toBeArray()
+            ->and($response->json('data.payload.attachment.path'))->toBeString();
+    }
+});
+
 it('accepts field_key indexed submissions over HTTP', function (): void {
     $key = 'submit_http_field_key_' . Str::lower(Str::random(8));
 
