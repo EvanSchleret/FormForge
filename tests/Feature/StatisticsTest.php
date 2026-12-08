@@ -45,6 +45,16 @@ function createFormForgeStatisticsFixtureSubmission(
     ]);
 }
 
+it('sanitizes generated field labels in statistics', function (): void {
+    $key = createFormForgeStatisticsFixtureForm($this, [
+        ['field_key' => 'fk_label', 'type' => 'text', 'name' => '<img src=x onerror=alert(1)>answer', 'label' => ''],
+    ]);
+
+    $this->getJson("/api/formforge/v1/forms/{$key}/statistics?version=1&timezone=UTC")
+        ->assertOk()
+        ->assertJsonPath('data.questions.0.label', 'answer');
+});
+
 it('summarizes every supported question type and its daily series', function (): void {
     $fields = [
         ['field_key' => 'fk_feedback', 'type' => 'text', 'name' => 'feedback', 'label' => 'Feedback'],

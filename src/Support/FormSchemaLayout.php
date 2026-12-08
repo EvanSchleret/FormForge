@@ -156,6 +156,7 @@ final class FormSchemaLayout
                         ? self::defaultTemporalLabel((string) ($field['temporal_mode'] ?? 'date'))
                         : ucfirst(str_replace('_', ' ', $name));
                 }
+                $field['label'] = self::sanitizeRichText($field['label']);
 
                 if (! isset($field['meta']) || ! is_array($field['meta'])) {
                     $field['meta'] = [];

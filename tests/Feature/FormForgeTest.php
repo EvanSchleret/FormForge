@@ -243,6 +243,37 @@ it('ignores top-level required on address fields and only enforces required addr
     expect($submission->payload)->toBe([]);
 });
 
+it('sanitizes final field labels including generated defaults', function (): void {
+    $schema = FormSchemaLayout::normalize([
+        'key' => 'labels',
+        'fields' => [
+            ['type' => 'text', 'name' => 'rich', 'label' => '<strong>Welcome</strong> <em>back</em>'],
+            ['type' => 'text', 'name' => 'malicious', 'label' => '<b>Safe</b><script>alert(1)</script><img src=x onerror=alert(1)>'],
+            ['type' => 'text', 'name' => '<img src=x onerror=alert(1)>missing'],
+            ['type' => 'text', 'name' => '<img src=x onerror=alert(1)>empty', 'label' => ''],
+            ['type' => 'text', 'name' => '<img src=x onerror=alert(1)>cleaned', 'label' => '<script>alert(1)</script>'],
+            ['type' => 'temporal', 'name' => 'meeting_date'],
+            ['type' => 'temporal', 'name' => 'meeting_time', 'temporal_mode' => 'time', 'label' => ''],
+            ['type' => 'address', 'name' => 'home_address'],
+            ['type' => 'address', 'name' => 'work_address', 'label' => ''],
+        ],
+    ]);
+
+    $labels = array_column($schema['fields'], 'label');
+
+    expect($labels)->toBe([
+        '<strong>Welcome</strong> <em>back</em>',
+        '<b>Safe</b>',
+        'missing',
+        'empty',
+        'cleaned',
+        'Date',
+        'Time',
+        'Home address',
+        '',
+    ])->and(array_column($schema['pages'][0]['fields'], 'label'))->toBe($labels);
+});
+
 it('exports temporal fields through the merged temporal type and keeps legacy schemas compatible', function (): void {
     $key = 'temporal_' . Str::lower(Str::random(8));
 
