@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog.
 
+## v2.4.1 - 2026-12-08
+
+### v2.4.1
+
+#### ✨ Highlights
+
+##### 🛡️ Safer generated field labels
+
+Field labels generated from field names are now sanitized before they appear in normalized schemas and submission statistics. Allowed rich text formatting remains supported.
+
+#### 🐛 Bug Fixes
+
+- **Schema**: sanitize final field labels, including defaults generated after an empty or removed label. [(14fec26)](https://github.com/EvanSchleret/FormForge/commit/14fec26)
+
+#### ❤️ Contributors
+
+- @EvanSchleret
+
+Full Changelog: [v2.4.0...main](https://github.com/EvanSchleret/FormForge/compare/v2.4.0...main)
+
 ## v2.4.0 - 2026-11-11
 
 ### v2.4.0
@@ -44,6 +64,7 @@ Deleting a form now also deletes its associated responses and uploaded response 
 
 ```http
 DELETE /api/formforge/v1/forms/{key}?delete_responses=false
+
 
 
 ```
@@ -94,6 +115,7 @@ FormForge now exposes a version-aware statistics endpoint so applications can su
 
 ```http
 GET /api/formforge/v1/forms/{key}/statistics?version=1&granularity=week&timezone=Europe%2FZurich
+
 
 
 
@@ -152,6 +174,7 @@ Form::define('documents')
 
 
 
+
 ```
 #### 🛡️ Optional ClamAV scanning
 
@@ -163,6 +186,7 @@ FORMFORGE_CLAMAV_ENDPOINT=https://clamav.example.com/v2/scan
 FORMFORGE_CLAMAV_USERNAME=clamav-client
 FORMFORGE_CLAMAV_PASSWORD=secret
 FORMFORGE_CLAMAV_TIMEOUT=30
+
 
 
 
@@ -546,11 +570,13 @@ php artisan formforge:install:merge --skip-migrations --no-backup
 
 
 
+
 ```
 #### DB Migration
 
 ```bash
 php artisan migrate
+
 
 
 
