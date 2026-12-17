@@ -388,7 +388,7 @@ class UploadManager
 
         $this->deprecatedModesWarned[$mode] = true;
 
-        Log::warning('FormForge upload mode is deprecated and will be removed in 3.0.0.', [
+        Log::warning('FormForge upload mode is deprecated. Use managed uploads.', [
             'mode' => $mode,
         ]);
     }
