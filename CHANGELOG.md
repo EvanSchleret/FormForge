@@ -4,6 +4,50 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog.
 
+## v3.0.0 - 2026-12-17
+
+### v3.0.0
+
+#### ✨ Highlights
+
+##### 🌟 Edit without changing the live form
+
+Administrators can revise questions, access rules and schedules while respondents continue to use the published snapshot. Publish after review or withdraw access while keeping the latest work. Restore an earlier version into the draft without moving existing submissions.
+
+##### 📦 Breaking changes and upgrade
+
+Deploy the Laravel and Nuxt packages together. Back up the database and files, install `evanschleret/formforge:^3.0` and run `php artisan migrate` before accepting writes. The migration adds `is_workspace` and `live_version` without rewriting historical definitions or response links. Review private legacy forms before republishing. Dropping these columns loses live pointers.
+
+- Load the working resource through `GET /forms?key={key}`. Public routes expose only the current live version of managed forms. Use `GET /forms/{key}/published` for management inspection.
+- Send the current `revision_id` in `If-Match` for managed PATCH, publish and unpublish requests. Missing preconditions return 428. Conflicts return 409. Preserve local changes and compare before retrying.
+- The working version can stay the same across edits. Use complete pages for multi-page changes. An ambiguous flat replacement returns 422.
+
+```http
+PATCH /api/formforge/v1/forms/contact
+If-Match: "01WORKINGREVISION"
+Idempotency-Key: 84eb5b69-ac73-4e3b-bf75-064e5b24f8a2
+Content-Type: application/json
+
+{"title":"Contact our team"}
+```
+Repeat the original key and precondition if the response is lost. Send `{"restore_version":"2"}` or `{"discard_changes":true}` alone to replace the draft after confirmation.
+
+Read the [3.0 migration guide](https://formforge.schleret.ch/docs/getting-started/migration-v3).
+
+#### 🚀 Features
+
+- **Forms** — Reuse working drafts, freeze published snapshots and serialize competing changes. Protect linked responses and quotas, defer attachment removal until commit and support conditional deletion. [(781b1d7)](https://github.com/EvanSchleret/FormForge/commit/781b1d7)
+
+#### 🐛 Bug Fixes
+
+- **Uploads** — Correct the deprecation warning for `staged` and `direct`. Both remain available in 3.0 for compatibility. Use `managed` for new integrations. [(827b332)](https://github.com/EvanSchleret/FormForge/commit/827b332)
+
+#### ❤️ Contributors
+
+- @EvanSchleret
+
+Full Changelog: [v2.4.1...v3.0.0](https://github.com/EvanSchleret/FormForge/compare/v2.4.1...v3.0.0)
+
 ## v2.4.1 - 2026-12-08
 
 ### v2.4.1
@@ -39,7 +83,7 @@ FormForge now checks uploads against a configurable extension and MIME allowlist
 Virus scanning remains optional. When phpMussel is configured, FormForge rejects uploads if malware is detected, scanning fails, or signatures exceed the configured age limit, which defaults to seven days.
 
 > 💡 **Tip**
-
+>
 Install `phpmussel/core` with Composer, then run `php artisan formforge:scanner:install --scanner=phpmussel`. Laravel’s scheduler refreshes signatures; use `php artisan formforge:scanner:check` to verify scanner readiness.
 
 #### 🚀 Features
