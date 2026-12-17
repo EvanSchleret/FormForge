@@ -109,6 +109,17 @@ class FormDefinitionRepository
             : $all->sort(static fn (FormDefinition $left, FormDefinition $right): int => Version::compare((string) $left->version, (string) $right->version))->last();
     }
 
+    public function lockActive(string $key, ?OwnershipReference $owner = null): ?FormDefinition
+    {
+        $query = $this->modelClass()::query()->where('key', $key);
+        $this->ownership()->applyScope($query, $owner);
+        if (! (clone $query)->orderBy('id')->lockForUpdate()->first(['id'])) {
+            return null;
+        }
+
+        return $query->where('is_active', true)->orderByDesc('version_number')->orderByDesc('id')->lockForUpdate()->first();
+    }
+
     public function latestActive(string $key, bool $includeDeleted = false, ?OwnershipReference $owner = null): ?FormDefinition
     {
         $query = $this->modelClass()::query()

@@ -227,7 +227,7 @@ it('filters statistics by version, test mode and timezone-aware date bounds', fu
     $key = createFormForgeStatisticsFixtureForm($this, [
         ['field_key' => 'fk_answer', 'type' => 'text', 'name' => 'answer', 'label' => 'Answer'],
     ]);
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'title' => 'Statistics version 2',
         'fields' => [
             ['field_key' => 'fk_answer_v2', 'type' => 'text', 'name' => 'answer', 'label' => 'Answer'],

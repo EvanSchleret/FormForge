@@ -411,6 +411,10 @@ class SubmissionValidator
             }
 
             $baseRules = $this->normalizeRules($field['rules'] ?? []);
+            if ($type !== FieldType::ADDRESS && ($field['required'] ?? false) && ! in_array('required', $baseRules, true)) {
+                $baseRules = array_values(array_diff($baseRules, ['nullable', 'sometimes']));
+                $baseRules[] = 'required';
+            }
 
             $temporalMode = (string) ($field['temporal_mode'] ?? FieldType::temporalMode((string) ($field['type'] ?? '')) ?? 'date');
 

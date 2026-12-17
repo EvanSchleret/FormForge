@@ -35,7 +35,7 @@ class FormMutationService
     public function create(array $input, ?Model $actor = null, ?OwnershipReference $owner = null): FormDefinition
     {
         $title = trim((string) ($input['title'] ?? ''));
-        $fields = $input['fields'] ?? [];
+        $fields = $input['fields'] ?? (isset($input['pages']) ? [] : [['type' => 'text', 'name' => 'short_text', 'required' => false]]);
         $pages = $input['pages'] ?? [];
         $conditions = $input['conditions'] ?? [];
         $drafts = $input['drafts'] ?? [];
@@ -90,7 +90,13 @@ class FormMutationService
 
     public function patch(string $key, array $input, ?Model $actor = null, ?OwnershipReference $owner = null): FormDefinition
     {
-        $latest = $this->activeOrFail($key, $owner);
+        return DB::transaction(function () use ($key, $input, $actor, $owner): FormDefinition {
+            return $this->patchLocked($this->lock($key, $owner), $key, $input, $actor, $owner);
+        });
+    }
+
+    private function patchLocked(FormDefinition $latest, string $key, array $input, ?Model $actor = null, ?OwnershipReference $owner = null): FormDefinition
+    {
         $currentSchema = is_array($latest->schema) ? $latest->schema : [];
         $effectiveOwner = $owner ?? $this->ownership->fromModel($latest);
         $nextVersion = $this->repository->nextVersionNumber($key, true, $effectiveOwner);
@@ -122,6 +128,18 @@ class FormMutationService
         $api = array_key_exists('api', $input)
             ? $this->normalizedArray($input['api'])
             : $this->normalizedArray($currentSchema['api'] ?? []);
+        if (isset($input['pages']) && $pages === []) {
+            $fields = [];
+        } elseif (isset($input['fields']) && ! isset($input['pages']) && $fields !== ($currentSchema['fields'] ?? [])) {
+            if ($fields === []) {
+                $pages = [];
+            } elseif (count($pages) === 1) {
+                $pages[0]['fields'] = $fields;
+            } elseif (count($pages) > 1) {
+                throw new FormForgeException('Send complete pages to update fields in a multi-page form.');
+            }
+        }
+
         $currentApi = $this->normalizedArray($currentSchema['api'] ?? []);
 
         if ($this->settingsLockedFromApi($currentApi)) {
@@ -167,26 +185,79 @@ class FormMutationService
             published: false,
         );
 
-        return DB::transaction(function () use ($latest, $schema, $nextVersion, $actor, $meta, $categoryModel, $effectiveOwner): FormDefinition {
-            return $this->createRevision(
-                key: (string) $latest->key,
-                schema: $schema,
-                formUuid: (string) $latest->form_uuid,
-                versionNumber: $nextVersion,
-                published: false,
-                actor: $actor,
-                meta: $meta,
-                category: $categoryModel,
-                owner: $effectiveOwner,
-            );
+        return $this->writeDraft($latest, $schema, $meta, $categoryModel, $actor, $effectiveOwner);
+    }
+
+    private function writeDraft(FormDefinition $latest, array $schema, array $meta, ?FormCategory $category, ?Model $actor, ?OwnershipReference $owner): FormDefinition
+    {
+        if ($latest->matchesContent($schema, $meta)) {
+            return $latest;
+        }
+
+        $reuse = $latest->is_workspace && ! $latest->is_published && ! ModelClassResolver::formSubmission()::query()
+            ->where('form_key', $latest->key)->where('form_version', $latest->version)->exists();
+        $version = $reuse ? $latest->version_number : $this->repository->nextVersionNumber($latest->key, true, $owner);
+        $schema['version'] = (string) $version;
+        $schema['is_published'] = false;
+
+        if (! $reuse) {
+            return $this->createRevision($latest->key, $schema, (string) $latest->form_uuid, $version, false,
+                $actor, $meta, $category, $owner, true, $latest->publicVersion());
+        }
+
+        $latest->forceFill([
+            'revision_id' => (string) Str::ulid(),
+            'title' => $schema['title'],
+            'schema' => $schema,
+            'schema_hash' => Schema::hash($schema),
+            'meta' => $meta,
+            'category' => (string) $category?->key,
+            'form_category_id' => $category?->getKey(),
+            'updated_by_type' => $actor?->getMorphClass(),
+            'updated_by_id' => $actor?->getKey(),
+        ])->save();
+
+        return $latest->refresh();
+    }
+
+    public function restore(string $key, ?string $version, ?Model $actor, ?OwnershipReference $owner): FormDefinition
+    {
+        return DB::transaction(function () use ($key, $version, $actor, $owner): FormDefinition {
+            return $this->restoreLocked($this->lock($key, $owner), $key, $version, $actor, $owner);
         });
+    }
+
+    private function restoreLocked(FormDefinition $current, string $key, ?string $version, ?Model $actor, ?OwnershipReference $owner): FormDefinition
+    {
+        $owner ??= $this->ownership->fromModel($current);
+        if ($version === null) {
+            $history = $this->repository->byKey($key, false, $owner);
+            $source = $history->where('is_published', true)->sortByDesc('id')->first() ?? $history->first();
+        } else {
+            $source = $this->repository->find($key, $version, owner: $owner);
+        }
+        if (! $source) {
+            throw FormNotFoundException::forKey($key, $version);
+        }
+        if ($this->resolveSettingsLocked([], $current->schema) && ! $this->resolveSettingsLocked([], $source->schema)) {
+            throw new FormForgeException('Cannot restore unlocked settings.');
+        }
+
+        return $this->writeDraft($current, $source->schema, $source->meta ?? [],
+            $this->resolveCurrentCategoryModel($source, $source->schema, $owner), $actor, $owner);
     }
 
     public function publish(string $key, ?Model $actor = null, ?OwnershipReference $owner = null): FormDefinition
     {
-        $latest = $this->activeOrFail($key, $owner);
+        return DB::transaction(function () use ($key, $actor, $owner): FormDefinition {
+            return $this->publishLocked($this->lock($key, $owner), $key, $actor, $owner);
+        });
+    }
 
-        if ((bool) $latest->is_published) {
+    private function publishLocked(FormDefinition $latest, string $key, ?Model $actor = null, ?OwnershipReference $owner = null): FormDefinition
+    {
+
+        if (! $latest->editorState()['has_unpublished_changes']) {
             return $latest;
         }
 
@@ -224,26 +295,30 @@ class FormMutationService
 
         $meta = $this->sanitizeSettingsMeta($this->normalizedArray($latest->meta ?? []), $settingsLocked);
 
-        return DB::transaction(function () use ($latest, $schema, $nextVersion, $actor, $categoryModel, $effectiveOwner, $meta): FormDefinition {
-            return $this->createRevision(
-                key: (string) $latest->key,
-                schema: $schema,
-                formUuid: (string) $latest->form_uuid,
-                versionNumber: $nextVersion,
-                published: true,
-                actor: $actor,
-                meta: $meta,
-                category: $categoryModel,
-                owner: $effectiveOwner,
-            );
-        });
+        return $this->createRevision(
+            key: (string) $latest->key,
+            schema: $schema,
+            formUuid: (string) $latest->form_uuid,
+            versionNumber: $nextVersion,
+            published: true,
+            actor: $actor,
+            meta: $meta,
+            category: $categoryModel,
+            owner: $effectiveOwner,
+        );
     }
 
     public function unpublish(string $key, ?Model $actor = null, ?OwnershipReference $owner = null): FormDefinition
     {
-        $latest = $this->activeOrFail($key, $owner);
+        return DB::transaction(function () use ($key, $actor, $owner): FormDefinition {
+            return $this->unpublishLocked($this->lock($key, $owner), $key, $actor, $owner);
+        });
+    }
 
-        if (! (bool) $latest->is_published) {
+    private function unpublishLocked(FormDefinition $latest, string $key, ?Model $actor = null, ?OwnershipReference $owner = null): FormDefinition
+    {
+
+        if ($latest->publicVersion() === null) {
             return $latest;
         }
 
@@ -273,22 +348,29 @@ class FormMutationService
 
         $meta = $this->sanitizeSettingsMeta($this->normalizedArray($latest->meta ?? []), $settingsLocked);
 
-        return DB::transaction(function () use ($latest, $schema, $nextVersion, $actor, $categoryModel, $effectiveOwner, $meta): FormDefinition {
-            return $this->createRevision(
-                key: (string) $latest->key,
-                schema: $schema,
-                formUuid: (string) $latest->form_uuid,
-                versionNumber: $nextVersion,
-                published: false,
-                actor: $actor,
-                meta: $meta,
-                category: $categoryModel,
-                owner: $effectiveOwner,
-            );
-        });
+        return $this->createRevision(
+            key: (string) $latest->key,
+            schema: $schema,
+            formUuid: (string) $latest->form_uuid,
+            versionNumber: $nextVersion,
+            published: false,
+            actor: $actor,
+            meta: $meta,
+            category: $categoryModel,
+            owner: $effectiveOwner,
+        );
     }
 
     public function softDelete(string $key, ?Model $actor = null, ?OwnershipReference $owner = null): int
+    {
+        return DB::transaction(function () use ($key, $actor, $owner): int {
+            $this->lock($key, $owner);
+
+            return $this->deleteLocked($key, $actor, $owner);
+        });
+    }
+
+    private function deleteLocked(string $key, ?Model $actor, ?OwnershipReference $owner): int
     {
         $definitions = $this->repository->byKey($key, false, $owner);
 
@@ -312,7 +394,7 @@ class FormMutationService
             $updateQuery = ModelClassResolver::formDefinition()::query()
                 ->where('key', $key);
             $this->ownership->applyScope($updateQuery, $owner);
-            $updateQuery->update($updates);
+            $updateQuery->where('is_active', true)->update($updates);
         }
 
         return $this->repository->softDeleteKey($key, $owner);
@@ -442,10 +524,20 @@ class FormMutationService
         $published = $this->normalizeOptionalBool($filters['is_published'] ?? null);
 
         if ($published !== null) {
-            $query->where('is_published', $published);
+            $query->where(fn (Builder $query) => self::filterPublication($query, $published));
         }
 
         return $query;
+    }
+
+    public static function filterPublication(Builder $query, bool $published): void
+    {
+        $query->where('is_published', $published);
+        if ($published) {
+            $query->orWhereNotNull('live_version');
+        } else {
+            $query->whereNull('live_version');
+        }
     }
 
     public function toDetailArray(FormDefinition $definition): array
@@ -471,8 +563,7 @@ class FormMutationService
             'category' => $categoryKey,
             'category_item' => $categoryModel instanceof FormCategory ? $this->categories->toArray($categoryModel) : null,
             'is_active' => (bool) $definition->is_active,
-            'is_published' => (bool) $definition->is_published,
-            'published_at' => $definition->published_at?->toIso8601String(),
+            ...$definition->editorState(),
             'schema_hash' => (string) $definition->schema_hash,
             'schema' => $schema,
             'has_submission_code' => is_string($meta['submission_code_hash'] ?? null)
@@ -502,11 +593,13 @@ class FormMutationService
         array $meta = [],
         ?FormCategory $category = null,
         ?OwnershipReference $owner = null,
+        bool $workspace = false,
+        ?string $liveVersion = null,
     ): FormDefinition {
         $deactivate = ModelClassResolver::formDefinition()::query()
             ->where('key', $key);
         $this->ownership->applyScope($deactivate, $owner);
-        $deactivate->update(['is_active' => false]);
+        $deactivate->where('is_active', true)->toBase()->update(['is_active' => false, 'is_workspace' => false]);
 
         $publishedAt = $published ? Carbon::now() : null;
 
@@ -523,6 +616,8 @@ class FormMutationService
             'meta' => $meta,
             'schema_hash' => Schema::hash($schema),
             'is_active' => true,
+            'is_workspace' => $workspace,
+            'live_version' => $liveVersion,
             'is_published' => $published,
             'published_at' => $publishedAt,
             'created_by_type' => $actor?->getMorphClass(),
@@ -580,14 +675,6 @@ class FormMutationService
             $normalizedFields = FormSchemaLayout::flattenFields([
                 'pages' => $pages,
             ]);
-        }
-
-        if ($pages === [] && $normalizedFields === []) {
-            $normalizedFields = [[
-                'type' => 'text',
-                'name' => 'short_text',
-                'required' => false,
-            ]];
         }
 
         $schema = [
@@ -745,9 +832,9 @@ class FormMutationService
         return $candidate;
     }
 
-    private function activeOrFail(string $key, ?OwnershipReference $owner = null): FormDefinition
+    public function lock(string $key, ?OwnershipReference $owner): FormDefinition
     {
-        $latest = $this->repository->latestActive($key, false, $owner);
+        $latest = $this->repository->lockActive($key, $owner);
 
         if (! $latest instanceof FormDefinition) {
             throw FormNotFoundException::forKey($key);
@@ -1044,6 +1131,7 @@ class FormMutationService
             'revision_id' => (string) ($definition->revision_id ?? ''),
             'version' => (string) $definition->version,
             'version_number' => (int) ($definition->version_number ?? 0),
+            'is_workspace' => (bool) $definition->is_workspace,
             'is_active' => (bool) $definition->is_active,
             'is_published' => (bool) $definition->is_published,
             'published_at' => $definition->published_at?->toIso8601String(),

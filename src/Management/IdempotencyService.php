@@ -71,13 +71,11 @@ class IdempotencyService
         $ttl = (int) config('formforge.http.idempotency.ttl_minutes', 1440);
         $expiresAt = $ttl > 0 ? Carbon::now()->addMinutes($ttl) : null;
 
-        ModelClassResolver::idempotencyKey()::query()->updateOrCreate(
+        ModelClassResolver::idempotencyKey()::query()->create(
             [
                 'idempotency_key' => $key,
                 'endpoint' => $endpoint,
                 'method' => strtoupper($method),
-            ],
-            [
                 'resource_key' => $resourceKey,
                 'request_hash' => $requestHash,
                 'status_code' => $statusCode,

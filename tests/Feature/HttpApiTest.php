@@ -556,6 +556,7 @@ it('blocks live submission outside the configured availability window', function
     config()->set('formforge.http.submission.require_published', false);
 
     $futureCreate = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Future',
         'publish_at' => Carbon::now()->addDay()->toIso8601String(),
         'fields' => [
@@ -573,6 +574,7 @@ it('blocks live submission outside the configured availability window', function
         ->assertJsonValidationErrors('form');
 
     $pausedCreate = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Paused',
         'publish_at' => Carbon::now()->subDay()->toIso8601String(),
         'pause_at' => Carbon::now()->subMinute()->toIso8601String(),
@@ -595,6 +597,7 @@ it('requires the submission code and closes after the response limit', function 
     config()->set('formforge.http.submission.require_published', false);
 
     $create = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Protected',
         'submission_code' => 'open-sesame',
         'response_limit' => 1,
@@ -646,6 +649,7 @@ it('requires a successful access challenge before returning the form schema or p
     Storage::fake('local');
 
     $create = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Access protected',
         'access_code' => 'before-schema-pin',
         'fields' => [
@@ -736,6 +740,7 @@ it('expires access challenges and invalidates them after the configured failed a
     config()->set('formforge.access_challenge.max_attempts', 2);
 
     $create = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Short challenge',
         'access_code' => 'short-pin',
         'fields' => [['type' => 'text', 'name' => 'name']],
@@ -783,6 +788,7 @@ it('rate limits access challenge requests over HTTP', function (): void {
     config()->set('formforge.http.management.middleware', []);
 
     $create = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Rate limited access challenge',
         'access_code' => 'rate-limit-pin',
         'fields' => [['type' => 'text', 'name' => 'name']],
@@ -797,11 +803,13 @@ it('rate limits access challenge requests over HTTP', function (): void {
 
 it('binds access challenges and authorizations to their form and scoped route', function (): void {
     $first = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'First protected form',
         'access_code' => 'shared-pin',
         'fields' => [['type' => 'text', 'name' => 'name']],
     ])->assertCreated();
     $second = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Second protected form',
         'access_code' => 'shared-pin',
         'fields' => [['type' => 'text', 'name' => 'email']],
@@ -840,6 +848,7 @@ it('binds access challenges and authorizations to their form and scoped route', 
     $owner = User::query()->create(['name' => 'Owner']);
     $otherOwner = User::query()->create(['name' => 'Other owner']);
     $scoped = $this->postJson("/api/formforge/v1/users/{$owner->getKey()}/forms", [
+        'auto_publish' => true,
         'title' => 'Scoped access form',
         'access_code' => 'scoped-pin',
         'fields' => [['type' => 'text', 'name' => 'name']],
@@ -853,11 +862,11 @@ it('binds access challenges and authorizations to their form and scoped route', 
 
     $scopedAuthorization = $this->postJson("/api/formforge/v1/users/{$owner->getKey()}/forms/{$scopedKey}/access-challenges/{$scopedChallengeId}/verify", ['code' => 'scoped-pin'])->assertOk();
     $this->getJson("/api/formforge/v1/users/{$otherOwner->getKey()}/forms/{$scopedKey}")
-        ->assertUnauthorized()
+        ->assertNotFound()
         ->assertJsonMissingPath('data.fields');
     $this->getJson("/api/formforge/v1/users/{$otherOwner->getKey()}/forms/{$scopedKey}", [
         'X-FormForge-Access-Token' => (string) $scopedAuthorization->json('data.access_token'),
-    ])->assertForbidden();
+    ])->assertNotFound();
     $this->getJson("/api/formforge/v1/members/{$owner->getKey()}/forms/{$scopedKey}", [
         'X-FormForge-Access-Token' => (string) $scopedAuthorization->json('data.access_token'),
     ])->assertForbidden();
@@ -958,8 +967,7 @@ it('creates a form revision through management endpoint', function (): void {
     expect($key)->not->toBe('');
 
     $this->getJson("/api/formforge/v1/forms/{$key}")
-        ->assertOk()
-        ->assertJsonPath('data.title', 'Contact Form');
+        ->assertNotFound();
 });
 
 it('locks lifecycle settings when the form api declares settings locked', function (): void {
@@ -993,11 +1001,12 @@ it('locks lifecycle settings when the form api declares settings locked', functi
 
     $key = (string) $response->json('data.key');
 
+    $this->editing($key)->postJson("/api/formforge/v1/forms/{$key}/publish")->assertOk();
     $this->getJson("/api/formforge/v1/forms/{$key}")
         ->assertOk()
         ->assertJsonMissingPath('data.api.formforge.settings_locked');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'api' => [
             'submission' => ['auth' => 'required'],
         ],
@@ -1591,7 +1600,7 @@ it('patches a form and creates a new draft revision', function (): void {
 
     $key = (string) $create->json('data.key');
 
-    $patch = $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $patch = $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'title' => 'Survey V2',
         'fields' => [
             ['type' => 'text', 'name' => 'name', 'required' => true],
@@ -1606,9 +1615,7 @@ it('patches a form and creates a new draft revision', function (): void {
         ->assertJsonPath('data.is_published', false);
 
     $this->getJson("/api/formforge/v1/forms/{$key}")
-        ->assertOk()
-        ->assertJsonPath('data.version', '2')
-        ->assertJsonPath('data.title', 'Survey V2');
+        ->assertNotFound();
 });
 
 it('patches form settings together while preserving omitted schema fields and open api and draft options', function (): void {
@@ -1676,7 +1683,7 @@ it('patches form settings together while preserving omitted schema fields and op
     $initialFieldCount = count($create->json('data.schema.fields'));
     $initialPageCount = count($create->json('data.schema.pages'));
 
-    $patch = $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $patch = $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'title' => 'Settings V2',
         'publish_at' => null,
         'pause_at' => '2026-11-15T09:30:00Z',
@@ -1720,13 +1727,13 @@ it('patches form settings together while preserving omitted schema fields and op
 
     expect($patch->getContent())->not->toContain('keep-this-code')->not->toContain('keep-this-access-code');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'title' => 'Settings V3',
     ])->assertOk()
         ->assertJsonPath('data.has_access_code', true)
         ->assertJsonMissingPath('data.meta.access_code_hash');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'access_code_required' => false,
     ])->assertOk()
         ->assertJsonPath('data.has_access_code', false)
@@ -1758,14 +1765,14 @@ it('reports submission code presence without exposing the code or hash', functio
 
     expect($publicSchema->getContent())->not->toContain('private-pin-value');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'meta' => ['integration' => 'updated'],
     ])->assertOk()
         ->assertJsonPath('data.has_submission_code', true)
         ->assertJsonPath('data.meta.integration', 'updated')
         ->assertJsonMissingPath('data.meta.submission_code_hash');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'submission_code_required' => false,
         'submission_code' => 'must-not-remain-enabled',
     ])->assertOk()
@@ -1784,7 +1791,7 @@ it('validates management settings and rejects enabling code protection without a
 
     $key = (string) $create->json('data.key');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'response_limit' => 0,
         'api' => [
             'submission' => [
@@ -1803,21 +1810,21 @@ it('validates management settings and rejects enabling code protection without a
             'meta.submission_code_hash',
         ]);
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'access_code_required' => true,
     ])->assertUnprocessable();
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'meta' => ['access_code_hash' => 'forged-hash'],
     ])->assertUnprocessable()
         ->assertJsonValidationErrors('meta.access_code_hash');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'access_code' => str_repeat('x', 256),
     ])->assertUnprocessable()
         ->assertJsonValidationErrors('access_code');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'submission_code_required' => true,
     ])->assertUnprocessable();
 });
@@ -1847,7 +1854,7 @@ it('patches and auto publishes a form when requested', function (): void {
 
     $key = (string) $create->json('data.key');
 
-    $patch = $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $patch = $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'title' => 'Auto Published Patch V2',
         'fields' => [
             ['type' => 'text', 'name' => 'name', 'required' => true],
@@ -1880,7 +1887,7 @@ it('clears form category when patched with explicit null', function (): void {
 
     $key = (string) $create->json('data.key');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'category' => null,
     ])
         ->assertOk()
@@ -1898,14 +1905,14 @@ it('publishes and unpublishes through revisioned endpoints', function (): void {
 
     $key = (string) $create->json('data.key');
 
-    $publish = $this->postJson("/api/formforge/v1/forms/{$key}/publish");
+    $publish = $this->editing($key)->postJson("/api/formforge/v1/forms/{$key}/publish");
 
     $publish
         ->assertOk()
         ->assertJsonPath('data.is_published', true)
         ->assertJsonPath('data.version_number', 2);
 
-    $unpublish = $this->postJson("/api/formforge/v1/forms/{$key}/unpublish");
+    $unpublish = $this->editing($key)->postJson("/api/formforge/v1/forms/{$key}/unpublish");
 
     $unpublish
         ->assertOk()
@@ -2141,10 +2148,10 @@ it('keeps deleted forms readable through revisions endpoint for admin flows', fu
 
     $key = (string) $create->json('data.key');
 
-    $this->postJson("/api/formforge/v1/forms/{$key}/publish")
+    $this->editing($key)->postJson("/api/formforge/v1/forms/{$key}/publish")
         ->assertOk();
 
-    $this->deleteJson("/api/formforge/v1/forms/{$key}")
+    $this->editing($key)->deleteJson("/api/formforge/v1/forms/{$key}")
         ->assertOk()
         ->assertJsonPath('data.key', $key);
 
@@ -2165,14 +2172,14 @@ it('deletes form responses when the form is deleted by default', function (): vo
     ])->assertCreated();
 
     $key = (string) $create->json('data.key');
-    $this->postJson("/api/formforge/v1/forms/{$key}/publish")->assertOk();
+    $this->editing($key)->postJson("/api/formforge/v1/forms/{$key}/publish")->assertOk();
 
     $submit = $this->postJson("/api/formforge/v1/forms/{$key}/submit", [
         'name' => 'To delete with the form',
     ])->assertCreated();
     $submissionUuid = (string) $submit->json('data.id');
 
-    $this->deleteJson("/api/formforge/v1/forms/{$key}")
+    $this->editing($key)->deleteJson("/api/formforge/v1/forms/{$key}")
         ->assertOk()
         ->assertJsonPath('data.deleted_responses', 1);
 
@@ -2191,14 +2198,14 @@ it('can preserve form responses when deleting a form', function (): void {
     ])->assertCreated();
 
     $key = (string) $create->json('data.key');
-    $this->postJson("/api/formforge/v1/forms/{$key}/publish")->assertOk();
+    $this->editing($key)->postJson("/api/formforge/v1/forms/{$key}/publish")->assertOk();
 
     $submit = $this->postJson("/api/formforge/v1/forms/{$key}/submit", [
         'name' => 'Keep this response',
     ])->assertCreated();
     $submissionUuid = (string) $submit->json('data.id');
 
-    $this->deleteJson("/api/formforge/v1/forms/{$key}?delete_responses=false")
+    $this->editing($key)->deleteJson("/api/formforge/v1/forms/{$key}?delete_responses=false")
         ->assertOk()
         ->assertJsonPath('data.deleted_responses', 0);
 
@@ -2218,7 +2225,7 @@ it('returns a diff between two form versions', function (): void {
 
     $key = (string) $create->json('data.key');
 
-    $this->patchJson("/api/formforge/v1/forms/{$key}", [
+    $this->editing($key)->patchJson("/api/formforge/v1/forms/{$key}", [
         'fields' => [
             ['type' => 'text', 'name' => 'name', 'required' => true],
             ['type' => 'text', 'name' => 'email', 'required' => true],
@@ -2233,6 +2240,7 @@ it('returns a diff between two form versions', function (): void {
 
 it('resolves effective schema over HTTP with conditional visibility', function (): void {
     $create = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Resolve Conditions',
         'pages' => [
             [
@@ -2290,6 +2298,7 @@ it('resolves effective schema over HTTP with conditional visibility', function (
 
 it('resolves and enforces block logic require actions over HTTP', function (): void {
     $create = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Resolve Block Logic',
         'pages' => [
             [
@@ -2368,6 +2377,7 @@ it('resolves and enforces block logic require actions over HTTP', function (): v
 
 it('supports address submission checks in block logic over HTTP', function (): void {
     $create = $this->postJson('/api/formforge/v1/forms', [
+        'auto_publish' => true,
         'title' => 'Resolve Address Block Logic',
         'pages' => [
             [
@@ -2788,4 +2798,168 @@ it('filters form route by category slug', function (): void {
         ->assertJsonPath('meta.route_key', 'without_membership_slug')
         ->assertJsonMissing(['title' => 'Membership Form'])
         ->assertJsonFragment(['title' => 'General Form']);
+});
+
+it('keeps the public snapshot and submissions isolated during conditional draft writes', function (): void {
+    $base = '/api/formforge/v1/forms';
+    $draft = $this->postJson($base, ['title' => 'First', 'pages' => []])->assertCreated()->json('data');
+    $url = $base . '/' . $draft['key'];
+    $this->editing($draft['key'])->postJson("$url/publish")->assertUnprocessable();
+    $this->editing($draft['key'])->patchJson($url, ['fields' => [['name' => 'name', 'type' => 'text']]])->assertOk();
+    $live = $this->editing($draft['key'])->postJson("$url/publish")->assertOk()->json('data');
+    $headers = ['If-Match' => $live['revision_id'], 'Idempotency-Key' => 'workspace-test'];
+    $edit = $this->patchJson($url, ['title' => 'Second'], $headers)->assertOk()
+        ->assertJsonPath('data.is_published', true)->assertJsonPath('data.has_unpublished_changes', true)->json('data');
+    $this->patchJson($url, ['title' => 'Second'], $headers)->assertOk()->assertJsonPath('meta.replayed', true);
+    $this->patchJson($url, ['title' => 'Stale'], ['If-Match' => $live['revision_id']])->assertConflict();
+    $this->postJson("$url/publish", [], ['If-Match' => $live['revision_id']])->assertConflict();
+    $this->editing($draft['key'])->patchJson($url, ['title' => 'Second'])->assertOk()->assertJsonPath('data.revision_id', $edit['revision_id']);
+    $this->editing($draft['key'])->patchJson($url, ['title' => 'Third', 'category' => null])->assertOk()->assertJsonPath('data.version', $edit['version']);
+    $this->getJson($url)->assertOk()->assertJsonPath('data.title', 'First');
+    $this->getJson("$url/published")->assertOk()->assertJsonPath('data.version', $live['version']);
+    $this->getJson("$url/versions/".$edit['version'])->assertNotFound();
+    $this->postJson("$url/submit", ['payload' => ['name' => 'Eve']])->assertCreated();
+    $this->editing($draft['key'])->postJson("$url/publish")->assertOk()->assertJsonPath('data.title', 'Third');
+    $this->assertDatabaseHas('formforge_submissions', ['form_key' => $draft['key'], 'form_version' => $live['version']]);
+    $this->editing($draft['key'])->patchJson($url, ['restore_version' => $live['version']])->assertOk()->assertJsonPath('data.title', 'First');
+    $this->getJson($url)->assertOk()->assertJsonPath('data.title', 'Third');
+    $this->editing($draft['key'])->patchJson($url, ['discard_changes' => true])->assertOk()->assertJsonPath('data.has_unpublished_changes', false);
+    $this->editing($draft['key'])->patchJson($url, ['pages' => []])->assertOk()->assertJsonCount(0, 'data.schema.fields');
+    $this->editing($draft['key'])->postJson("$url/unpublish")->assertOk()->assertJsonPath('data.is_published', false);
+    $this->getJson($url)->assertNotFound();
+    $this->getJson("$url/versions/".$live['version'])->assertNotFound();
+});
+
+it('migrates immutable legacy rows without inferring publication from history', function (): void {
+    $service = app(FormMutationService::class);
+    $first = $service->create(['title' => 'Original']);
+    $public = $service->publish($first->key);
+    $private = $service->unpublish($first->key);
+    $migration = require __DIR__ . '/../../database/migrations/2026_12_17_000019_add_workspace_to_formforge_forms.php';
+    $migration->down();
+    $migration->up();
+    $url = '/api/formforge/v1/forms/' . $first->key;
+    $this->getJson($url)->assertNotFound();
+    $this->patchJson($url, ['title' => 'Unsafe'])->assertStatus(428);
+    $this->patchJson($url, ['title' => 'New'], ['If-Match' => $private->revision_id])
+        ->assertOk()->assertJsonPath('data.is_published', false)->assertJsonPath('data.form_uuid', $first->form_uuid);
+    expect($private->fresh()->schema)->toBe($private->schema)
+        ->and($public->fresh()->schema_hash)->toBe($public->schema_hash)
+        ->and($first->fresh()->revision_id)->toBe($first->revision_id);
+});
+
+it('keeps public security and availability settings pinned to the live revision', function (): void {
+    $create = $this->postJson('/api/formforge/v1/forms', [
+        'title' => 'Published', 'auto_publish' => true,
+        'fields' => [['name' => 'answer', 'type' => 'text']],
+    ])->assertCreated()->json('data');
+    $key = $create['key'];
+    $url = "/api/formforge/v1/forms/$key";
+    $this->editing($key)->patchJson($url, [
+        'access_code' => 'draft-secret',
+        'publish_at' => now()->addWeek()->toIso8601String(),
+    ])->assertOk()->assertJsonPath('data.has_access_code', true);
+    $this->getJson('/api/formforge/v1/forms?is_published=1')->assertOk()->assertJsonPath('meta.total', 1);
+    $this->getJson("$url/versions")->assertOk()->assertJsonPath('data.versions', [$create['version']]);
+    $this->getJson("$url/access")->assertOk()->assertJsonPath('data.required', false);
+    $this->postJson("$url/submit", ['answer' => 'public'])->assertCreated();
+    $this->editing($key)->postJson("$url/publish")->assertOk();
+    $this->getJson("$url/access")->assertOk()->assertJsonPath('data.required', true);
+    $this->getJson($url)->assertUnauthorized();
+});
+
+it('rejects a stale PHP submission and freezes the workspace after a confirmed response', function (): void {
+    $service = app(FormMutationService::class);
+    $key = $service->create(['title' => 'Original'])->key;
+    $draft = $service->patch($key, ['title' => 'Before']);
+    $stale = Form::get($key);
+    $service->patch($key, ['title' => 'After']);
+    expect(fn () => $stale->submit(['short_text' => 'old']))
+        ->toThrow(\EvanSchleret\FormForge\Exceptions\FormConflictException::class);
+    $this->assertDatabaseMissing('formforge_submissions', ['form_key' => $key]);
+    $response = Form::get($key)->submit(['short_text' => 'current']);
+    expect($draft->fresh()->is_workspace)->toBeFalse();
+    $next = $service->patch($key, ['title' => 'Further edits']);
+    expect($response->form_version)->toBe($draft->version)
+        ->and($next->version)->not->toBe($draft->version)
+        ->and($draft->fresh()->title)->toBe('After');
+});
+
+it('refuses stale conditional deletion before deleting the responses', function (): void {
+    $form = $this->postJson('/api/formforge/v1/forms', ['title' => 'Public', 'auto_publish' => true])->assertCreated()->json('data');
+    $url = '/api/formforge/v1/forms/' . $form['key'];
+    $this->postJson("$url/submit", ['short_text' => 'keep'])->assertCreated();
+    $headers = ['If-Match' => $form['revision_id']];
+    $this->patchJson($url, ['title' => 'Draft'], $headers)->assertOk();
+    $this->deleteJson($url, [], $headers)->assertConflict();
+    $this->assertDatabaseHas('formforge_submissions', ['form_key' => $form['key']]);
+    $this->getJson($url)->assertOk();
+});
+
+it('rejects malformed collections without clearing a working definition', function (): void {
+    $form = $this->postJson('/api/formforge/v1/forms', ['title' => 'Original'])->assertCreated()->json('data');
+    $key = $form['key'];
+    foreach ([['pages' => [null]], ['pages' => [['fields' => 'invalid']]], ['fields' => ['name' => []]]] as $patch) {
+        $this->editing($key)->patchJson("/api/formforge/v1/forms/$key", $patch)->assertUnprocessable();
+    }
+    $this->getJson("/api/formforge/v1/forms?key=$key")->assertJsonPath('data.data.0.revision_id', $form['revision_id']);
+});
+
+it('rechecks the public limit inside the submission transaction after an earlier availability check', function (): void {
+    $definition = app(FormMutationService::class)->create(['title' => 'One seat', 'response_limit' => 1]);
+    app(FormMutationService::class)->publish($definition->key);
+    $form = Form::get($definition->key);
+    request()->attributes->set('formforge.form', $form);
+    $form->submit(['short_text' => 'first']);
+    expect(fn () => $form->submit(['short_text' => 'second']))
+        ->toThrow(\Illuminate\Validation\ValidationException::class);
+    $this->assertDatabaseCount('formforge_submissions', 1);
+});
+
+it('keeps unconditional deletion available for legacy clients', function (): void {
+    $definition = app(FormMutationService::class)->create(['title' => 'Legacy']);
+    $this->deleteJson("/api/formforge/v1/forms/$definition->key")->assertSuccessful();
+    expect($definition->fresh()->trashed())->toBeTrue();
+});
+
+it('preserves page identity on flat edits and rejects ambiguous layout replacement', function (): void {
+    $form = $this->postJson('/api/formforge/v1/forms', [
+        'title' => 'Layout',
+        'pages' => [['page_key' => 'contact', 'title' => 'Contact', 'fields' => [['name' => 'answer', 'type' => 'text']]]],
+    ])->assertCreated()->json('data');
+    $key = $form['key'];
+    $url = "/api/formforge/v1/forms/$key";
+    $patch = ['fields' => [['name' => 'email', 'type' => 'text']]];
+    $changed = $this->editing($key)->patchJson($url, $patch)->assertOk()
+        ->assertJsonPath('data.schema.pages.0.page_key', 'contact')
+        ->assertJsonPath('data.schema.pages.0.title', 'Contact')->json('data');
+    $this->editing($key)->patchJson($url, $patch)->assertOk()->assertJsonPath('data.revision_id', $changed['revision_id']);
+    $pages = $changed['schema']['pages'];
+    $pages[] = ['page_key' => 'more', 'fields' => [['name' => 'extra', 'type' => 'text']]];
+    $this->editing($key)->patchJson($url, ['pages' => $pages])->assertOk();
+    $this->editing($key)->patchJson($url, $patch)->assertUnprocessable();
+    $this->getJson("/api/formforge/v1/forms?key=$key")->assertJsonCount(2, 'data.data.0.schema.pages');
+});
+
+it('keeps attachments through rollback and removes them only after commit', function (): void {
+    Storage::fake('local');
+    $key = app(FormMutationService::class)->create(['title' => 'Files'])->key;
+    $submission = Form::get($key)->submit(['short_text' => 'keep']);
+    Storage::disk('local')->put('proof.txt', 'original');
+    $submission->files()->create([
+        'field_key' => 'proof', 'disk' => 'local', 'path' => 'proof.txt',
+        'original_name' => 'proof.txt', 'stored_name' => 'proof.txt', 'mime_type' => 'text/plain',
+    ]);
+    $privacy = app(\EvanSchleret\FormForge\Submissions\SubmissionPrivacyService::class);
+    \Illuminate\Support\Facades\DB::beginTransaction();
+    try {
+        expect($privacy->deleteResponsesForForm($key))->toBe(1);
+        Storage::disk('local')->assertExists('proof.txt');
+    } finally {
+        \Illuminate\Support\Facades\DB::rollBack();
+    }
+    expect($submission->fresh()->files)->toHaveCount(1);
+    Storage::disk('local')->assertExists('proof.txt');
+    $this->deleteJson("/api/formforge/v1/forms/$key")->assertSuccessful();
+    Storage::disk('local')->assertMissing('proof.txt');
 });

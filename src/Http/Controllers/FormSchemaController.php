@@ -35,7 +35,7 @@ class FormSchemaController
         return response()->json([
             'data' => [
                 'key' => $key,
-                'versions' => $forms->versions($key),
+                'versions' => $request->attributes->get('formforge.public_versions') ?? $forms->versions($key),
             ],
         ]);
     }

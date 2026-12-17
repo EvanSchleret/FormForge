@@ -93,7 +93,10 @@ class FormResolveController
             ]);
         }
 
-        $result = $forms->validateField($key, $field, $value, $version);
+        $form = $request->attributes->get('formforge.form');
+        $result = $form instanceof FormInstance
+            ? $form->validateField($field, $value)
+            : $forms->validateField($key, $field, $value, $version);
 
         return response()->json([
             'data' => [

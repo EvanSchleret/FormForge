@@ -164,7 +164,7 @@ class FormAccessChallengeService
                 return 'access_invalid';
             }
 
-            $unscopedDefinition = $this->definitions->latestActive($form->key());
+            $unscopedDefinition = $this->definitions->find($form->key(), $form->version());
 
             return $unscopedDefinition instanceof FormDefinition && $this->accessCodeHash($unscopedDefinition) !== null
                 ? 'access_required'
@@ -202,7 +202,7 @@ class FormAccessChallengeService
 
     private function definition(FormInstance $form, ?OwnershipReference $owner): ?FormDefinition
     {
-        return $this->definitions->latestActive($form->key(), false, $owner);
+        return $this->definitions->find($form->key(), $form->version(), owner: $owner);
     }
 
     private function accessCodeHash(FormDefinition $definition): ?string

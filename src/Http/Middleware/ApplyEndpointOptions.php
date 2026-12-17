@@ -13,6 +13,7 @@ use EvanSchleret\FormForge\Http\EndpointRequestGuard;
 use EvanSchleret\FormForge\Http\HttpOptionsResolver;
 use EvanSchleret\FormForge\Ownership\OwnershipManager;
 use Illuminate\Http\Request;
+use EvanSchleret\FormForge\Persistence\FormDefinitionRepository;
 use Illuminate\Database\Eloquent\Model;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
@@ -20,6 +21,7 @@ class ApplyEndpointOptions
 {
     public function __construct(
         private readonly FormManager $forms,
+        private readonly FormDefinitionRepository $definitions,
         private readonly HttpOptionsResolver $resolver,
         private readonly EndpointRequestGuard $requestGuard,
         private readonly OwnershipManager $ownership,
@@ -37,6 +39,9 @@ class ApplyEndpointOptions
 
         if ($form !== null) {
             $request->attributes->set('formforge.form', $form);
+            if ($action === 'versions' && $this->definitions->latestActive($form->key())?->revision_id !== null) {
+                $request->attributes->set('formforge.public_versions', [$form->version()]);
+            }
         }
 
         if (is_string($action) && trim($action) !== '') {
@@ -55,7 +60,18 @@ class ApplyEndpointOptions
         $request->attributes->set('formforge.ownership', $ownership?->toArray());
         $request->attributes->set('formforge.ownership.reference', $ownership);
         $this->ownership->assertRequestAuthorized($request, $endpoint, $action, $ownership);
+        if ($form && $ownership) {
+            $definition = $this->definitions->find($form->key(), $form->version());
+            if ($definition?->revision_id !== null && ! $this->ownership->matchesModel($definition, $ownership)) {
+                throw new NotFoundHttpException();
+            }
+        }
         $this->scopedAuthorization->authorize($request, $endpoint, $action, $ownership);
+        if ($endpoint === 'management' && in_array($action, ['create', 'update'], true)
+            && ($request->boolean('auto_publish') || $request->boolean('autoPublish'))) {
+            $this->ownership->assertRequestAuthorized($request, $endpoint, 'publish', $ownership);
+            $this->scopedAuthorization->authorize($request, $endpoint, 'publish', $ownership);
+        }
 
         $key = $this->routeParameter($request, 'key');
 
@@ -123,6 +139,20 @@ class ApplyEndpointOptions
         return [null, $this->resolver->resolve($endpoint)];
     }
 
+    private function publicForm(string $key, ?string $version = null): FormInstance
+    {
+        $current = $this->definitions->latestActive($key);
+        if ($current?->revision_id !== null) {
+            $live = $current->publicVersion();
+            if ($live === null || ($version !== null && $version !== $live)) {
+                throw FormNotFoundException::forKey($key, $version);
+            }
+            $version = $live;
+        }
+
+        return $this->forms->get($key, $version);
+    }
+
     private function resolveSubmissionForm(Request $request): FormInstance
     {
         $key = $this->routeParameter($request, 'key');
@@ -138,10 +168,10 @@ class ApplyEndpointOptions
         }
 
         if (! is_string($version) || trim($version) === '') {
-            return $this->forms->get($key);
+            return $this->publicForm($key);
         }
 
-        return $this->forms->get($key, trim($version));
+        return $this->publicForm($key, trim($version));
     }
 
     private function resolveSchemaForm(Request $request): ?FormInstance
@@ -155,10 +185,10 @@ class ApplyEndpointOptions
         $version = $request->route('version');
 
         if (! is_string($version) || trim($version) === '') {
-            return $this->forms->get($key);
+            return $this->publicForm($key);
         }
 
-        return $this->forms->get($key, trim($version));
+        return $this->publicForm($key, trim($version));
     }
 
     private function routeParameter(Request $request, string $name): string

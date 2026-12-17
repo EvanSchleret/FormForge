@@ -1569,6 +1569,9 @@ it('resolves the latest active form by uuid through the scoped owner API', funct
         'owner_id' => $ownerB['id'],
     ]);
 
+    expect(Form::for($ownerA)->find($key, '1')?->version)->toBe('1')
+        ->and(Form::for($ownerB)->find($key, '1'))->toBeNull();
+
     $latestA = Form::for($ownerA)->latestByUuid($formUuid);
     $latestB = Form::for($ownerB)->latestByUuid($formUuid);
 

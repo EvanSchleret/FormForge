@@ -6,14 +6,19 @@ namespace EvanSchleret\FormForge\Submissions;
 
 use EvanSchleret\FormForge\Automations\SubmissionAutomationDispatcher;
 use EvanSchleret\FormForge\Definition\FieldType;
+use EvanSchleret\FormForge\Exceptions\FormConflictException;
+use EvanSchleret\FormForge\FormInstance;
 use EvanSchleret\FormForge\Models\FormSubmission;
-use EvanSchleret\FormForge\Support\ModelClassResolver;
+use EvanSchleret\FormForge\Persistence\FormDefinitionRepository;
 use EvanSchleret\FormForge\Support\FormSchemaLayout;
+use EvanSchleret\FormForge\Support\ModelClassResolver;
+use EvanSchleret\FormForge\Support\Schema;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class SubmissionService
 {
@@ -48,7 +53,8 @@ class SubmissionService
         $storeIp = (bool) config('formforge.submissions.store_ip', true);
         $storeUserAgent = (bool) config('formforge.submissions.store_user_agent', true);
 
-        $submission = DB::transaction(function () use ($effectiveSchema, $fields, $validated, $submittedBy, $request, $storeIp, $storeUserAgent, $isTest, $submissionMeta): FormSubmission {
+        $submission = DB::transaction(function () use ($schema, $effectiveSchema, $fields, $validated, $submittedBy, $request, $storeIp, $storeUserAgent, $isTest, $submissionMeta): FormSubmission {
+            $this->protectDefinition($schema, $request);
             [$normalizedPayload, $files] = $this->normalizePayload($effectiveSchema, $fields, $validated, $submittedBy);
 
             $meta = $submissionMeta;
@@ -91,6 +97,44 @@ class SubmissionService
         $this->automations->dispatch($submission);
 
         return $submission;
+    }
+
+    private function protectDefinition(array $schema, ?Request $request): void
+    {
+        $key = (string) $schema['key'];
+        $version = (string) $schema['version'];
+        $repository = app(FormDefinitionRepository::class);
+        $definition = $repository->find($key, $version, includeDeleted: true);
+        if ($definition?->revision_id === null) {
+            return;
+        }
+
+        $active = $repository->lockActive($key);
+        $form = $request?->attributes->get('formforge.form');
+        $public = $form instanceof FormInstance && $form->key() === $key;
+        if (! $active || $definition->trashed() || ($public && $active->publicVersion() !== $version)) {
+            throw new FormConflictException('This form is no longer available for submission.');
+        }
+
+        $locked = ModelClassResolver::formDefinition()::query()->lockForUpdate()->find($definition->getKey());
+        if (! $locked || Schema::hash(FormSchemaLayout::normalize($locked->schema)) !== Schema::hash(FormSchemaLayout::normalize($schema))) {
+            throw new FormConflictException('The form changed before submission.');
+        }
+        if ($public && ($limit = $form->responseLimit()) !== null) {
+            $responses = app(SubmissionReadService::class)->queryForForm(
+                $key,
+                ['is_test' => false],
+                $request->attributes->get('formforge.ownership.reference'),
+            );
+            if ($responses->offset($limit - 1)->lockForUpdate()->first() !== null) {
+                throw ValidationException::withMessages([
+                    'form' => [trans('formforge::messages.form_response_limit_reached')],
+                ]);
+            }
+        }
+        if ($locked->is_workspace) {
+            $locked->newQuery()->whereKey($locked->getKey())->toBase()->update(['is_workspace' => false]);
+        }
     }
 
     public function validateField(array $schema, string $field, mixed $value): array

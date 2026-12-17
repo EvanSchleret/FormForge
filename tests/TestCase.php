@@ -12,6 +12,13 @@ use Orchestra\Testbench\TestCase as Orchestra;
 
 abstract class TestCase extends Orchestra
 {
+    protected function editing(string $key): static
+    {
+        $revision = app(\EvanSchleret\FormForge\Persistence\FormDefinitionRepository::class)->latestActive($key)?->revision_id;
+
+        return $this->withHeader('If-Match', (string) $revision);
+    }
+
     protected function getPackageProviders($app): array
     {
         return [

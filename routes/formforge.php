@@ -136,6 +136,7 @@ $registerRoutes = static function (?string $scopeName, callable $isEndpointEnabl
         Route::middleware($routeMiddleware('management', 'unpublish', $scopeName))->post('/forms/{key}/unpublish', [$managementController, 'unpublish']);
         Route::middleware($routeMiddleware('management', 'delete', $scopeName))->delete('/forms/{key}', [$managementController, 'delete']);
         Route::middleware($routeMiddleware('management', 'revisions', $scopeName))->get('/forms/{key}/revisions', [$managementController, 'revisions']);
+        Route::middleware($routeMiddleware('management', 'revisions', $scopeName))->get('/forms/{key}/published', [$managementController, 'published']);
         Route::middleware($routeMiddleware('management', 'diff', $scopeName))->get('/forms/{key}/diff/{fromVersion}/{toVersion}', [$managementController, 'diff']);
         Route::middleware($routeMiddleware('management', 'responses', $scopeName))->get('/forms/{key}/responses', [$managementController, 'responses']);
         Route::middleware($routeMiddleware('management', 'statistics', $scopeName))->get('/forms/{key}/statistics', [$managementController, 'statistics']);

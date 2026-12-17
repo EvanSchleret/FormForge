@@ -271,7 +271,11 @@ class SubmissionPrivacyService
                 $this->deleteFiles($submission);
             }
 
-            return (bool) $submission->delete();
+            if (! $submission->delete()) {
+                throw new FormForgeException('Submission deletion was cancelled.');
+            }
+
+            return true;
         });
     }
 
@@ -333,15 +337,16 @@ class SubmissionPrivacyService
             $path = trim((string) ($file->path ?? ''));
 
             if ($disk !== '' && $path !== '') {
-                try {
-                    Storage::disk($disk)->delete($path);
-                } catch (\Throwable) {
-                }
+                DB::afterCommit(static function () use ($disk, $path): void {
+                    try {
+                        Storage::disk($disk)->delete($path);
+                    } catch (\Throwable) {
+                    }
+                });
             }
 
-            try {
-                $file->delete();
-            } catch (\Throwable) {
+            if (! $file->delete()) {
+                throw new FormForgeException('Attachment deletion was cancelled.');
             }
         }
     }

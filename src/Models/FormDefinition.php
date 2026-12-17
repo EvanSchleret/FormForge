@@ -18,6 +18,7 @@ class FormDefinition extends Model
     protected $guarded = [];
 
     protected $casts = [
+        'is_workspace' => 'boolean',
         'schema' => 'array',
         'meta' => 'array',
         'is_active' => 'boolean',
@@ -26,6 +27,37 @@ class FormDefinition extends Model
         'version_number' => 'integer',
         'deleted_at' => 'datetime',
     ];
+
+    public function publicVersion(): ?string
+    {
+        return $this->is_published ? (string) $this->version : $this->live_version;
+    }
+
+    public function editorState(): array
+    {
+        $published = $this->publicVersion();
+        $last = $this->is_published ? $this : static::query()
+            ->where('key', $this->key)->where('owner_type', $this->owner_type)->where('owner_id', $this->owner_id)
+            ->where('is_published', true)->orderByDesc('id')->first();
+
+        return [
+            'is_published' => $published !== null,
+            'published_version' => $published,
+            'published_at' => $last?->published_at?->toIso8601String(),
+            'has_draft' => ! $this->is_published,
+            'draft_version' => $this->is_published ? null : (string) $this->version,
+            'has_unpublished_changes' => $published === null || ! $last || ! $this->matchesContent($last->schema, $last->meta ?? []),
+        ];
+    }
+
+    public function matchesContent(array $schema, array $meta): bool
+    {
+        $current = $this->schema;
+        unset($current['version'], $current['is_published'], $schema['version'], $schema['is_published']);
+
+        return \EvanSchleret\FormForge\Support\Schema::encode([$current, $this->meta ?? []])
+            === \EvanSchleret\FormForge\Support\Schema::encode([$schema, $meta]);
+    }
 
     public function getTable(): string
     {

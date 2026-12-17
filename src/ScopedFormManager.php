@@ -36,7 +36,7 @@ class ScopedFormManager
 
     public function find(string $key, string $version, bool $includeDeleted = false): ?FormDefinition
     {
-        return $this->repository->find($key, $version, $includeDeleted, $this->owner);
+        return $this->repository->find($key, $version, includeDeleted: $includeDeleted, owner: $this->owner);
     }
 
     public function latestActive(string $key, bool $includeDeleted = false): ?FormDefinition

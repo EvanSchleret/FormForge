@@ -27,6 +27,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -591,128 +592,22 @@ class FormManagementController
 
     public function create(Request $request, FormMutationService $mutations, IdempotencyService $idempotency): JsonResponse
     {
-        $owner = $this->resolvedOwner($request, 'create');
-        $payload = $this->validatedFormMutation($request, true);
-        $hash = $idempotency->payloadHash($payload);
-
-        try {
-            $replay = $idempotency->replay($this->idempotencyKey($request), 'management.create', 'POST', $hash);
-
-            if ($replay !== null) {
-                return response()->json($replay['body'], (int) $replay['status_code']);
-            }
-
-            $definition = $mutations->create($payload, $request->user(), $owner);
-            if ($this->shouldAutoPublish($payload)) {
-                $definition = $mutations->publish((string) $definition->key, $request->user(), $owner);
-            }
-            $data = $this->serializeFormDefinition($request, $mutations, $definition);
-            $body = [
-                'data' => $data,
-                'meta' => ['replayed' => false],
-            ];
-
-            $idempotency->store(
-                idempotencyKey: $this->idempotencyKey($request),
-                endpoint: 'management.create',
-                method: 'POST',
-                resourceKey: (string) $definition->key,
-                requestHash: $hash,
-                statusCode: 201,
-                responseBody: $body,
-                revisionId: (string) ($definition->revision_id ?? null),
-                versionNumber: (int) ($definition->version_number ?? 0),
-            );
-        } catch (FormConflictException $exception) {
-            throw new ConflictHttpException($exception->getMessage(), $exception);
-        } catch (FormForgeException $exception) {
-            throw ValidationException::withMessages([
-                'form' => [$exception->getMessage()],
-            ]);
-        }
-
-        return response()->json($body, 201);
+        return $this->mutate($request, $mutations, $idempotency, 'create');
     }
 
-    public function patch(
-        Request $request,
-        FormMutationService $mutations,
-        IdempotencyService $idempotency,
-    ): JsonResponse {
-        $key = $this->routeRequired($request, 'key');
-        $owner = $this->resolvedOwner($request, 'update');
-        $payload = $this->validatedFormMutation($request, false);
-        $hash = $idempotency->payloadHash($payload);
-
-        try {
-            $replay = $idempotency->replay($this->idempotencyKey($request), 'management.update', 'PATCH', $hash);
-
-            if ($replay !== null) {
-                return response()->json($replay['body'], (int) $replay['status_code']);
-            }
-
-            $definition = $mutations->patch($key, $payload, $request->user(), $owner);
-            if ($this->shouldAutoPublish($payload)) {
-                $definition = $mutations->publish((string) $definition->key, $request->user(), $owner);
-            }
-            $data = $this->serializeFormDefinition($request, $mutations, $definition);
-            $body = [
-                'data' => $data,
-                'meta' => ['replayed' => false],
-            ];
-
-            $idempotency->store(
-                idempotencyKey: $this->idempotencyKey($request),
-                endpoint: 'management.update',
-                method: 'PATCH',
-                resourceKey: (string) $definition->key,
-                requestHash: $hash,
-                statusCode: 200,
-                responseBody: $body,
-                revisionId: (string) ($definition->revision_id ?? null),
-                versionNumber: (int) ($definition->version_number ?? 0),
-            );
-        } catch (FormNotFoundException $exception) {
-            throw new NotFoundHttpException($exception->getMessage(), $exception);
-        } catch (FormConflictException $exception) {
-            throw new ConflictHttpException($exception->getMessage(), $exception);
-        } catch (FormForgeException $exception) {
-            throw ValidationException::withMessages([
-                'form' => [$exception->getMessage()],
-            ]);
-        }
-
-        return response()->json($body);
+    public function patch(Request $request, FormMutationService $mutations, IdempotencyService $idempotency): JsonResponse
+    {
+        return $this->mutate($request, $mutations, $idempotency, 'update');
     }
 
-    public function publish(
-        Request $request,
-        FormMutationService $mutations,
-        IdempotencyService $idempotency,
-    ): JsonResponse {
-        $key = $this->routeRequired($request, 'key');
-        return $this->togglePublication(
-            request: $request,
-            mutations: $mutations,
-            idempotency: $idempotency,
-            key: $key,
-            target: 'publish',
-        );
+    public function publish(Request $request, FormMutationService $mutations, IdempotencyService $idempotency): JsonResponse
+    {
+        return $this->mutate($request, $mutations, $idempotency, 'publish');
     }
 
-    public function unpublish(
-        Request $request,
-        FormMutationService $mutations,
-        IdempotencyService $idempotency,
-    ): JsonResponse {
-        $key = $this->routeRequired($request, 'key');
-        return $this->togglePublication(
-            request: $request,
-            mutations: $mutations,
-            idempotency: $idempotency,
-            key: $key,
-            target: 'unpublish',
-        );
+    public function unpublish(Request $request, FormMutationService $mutations, IdempotencyService $idempotency): JsonResponse
+    {
+        return $this->mutate($request, $mutations, $idempotency, 'unpublish');
     }
 
     public function delete(
@@ -725,27 +620,41 @@ class FormManagementController
         $key = $this->routeRequired($request, 'key');
         $owner = $this->resolvedOwner($request, 'delete');
 
-        if (! $repository->keyExists($key, includeDeleted: false, owner: $owner)) {
-            throw new NotFoundHttpException("Form [{$key}] not found.");
-        }
-
-        $deletedResponses = $this->toBool($request->query('delete_responses', true))
-            ? $privacy->deleteResponsesForForm($key, $owner)
-            : 0;
-
         try {
-            $deletedRevisions = $mutations->softDelete($key, $request->user(), $owner);
+            return DB::transaction(function () use ($key, $owner, $request, $privacy, $mutations): JsonResponse {
+                $current = $mutations->lock($key, $owner);
+                $expected = $request->header('If-Match');
+                if ($expected !== null && trim($expected, '"') !== $current->revision_id) {
+                    return response()->json(['code' => 'form_conflict', 'message' => 'The working revision has changed.'], 409);
+                }
+
+                $deletedResponses = $this->toBool($request->query('delete_responses', true))
+                    ? $privacy->deleteResponsesForForm($key, $owner)
+                    : 0;
+                $deletedRevisions = $mutations->softDelete($key, $request->user(), $owner);
+
+                return response()->json(['data' => [
+                    'key' => $key,
+                    'deleted_revisions' => $deletedRevisions,
+                    'deleted_responses' => $deletedResponses,
+                ]]);
+            });
         } catch (FormNotFoundException $exception) {
             throw new NotFoundHttpException($exception->getMessage(), $exception);
         }
+    }
 
-        return response()->json([
-            'data' => [
-                'key' => $key,
-                'deleted_revisions' => $deletedRevisions,
-                'deleted_responses' => $deletedResponses,
-            ],
-        ]);
+    public function published(Request $request, FormMutationService $mutations, FormDefinitionRepository $repository): JsonResponse
+    {
+        $key = $this->routeRequired($request, 'key');
+        $owner = $this->resolvedOwner($request, 'revisions');
+        $version = $repository->latestActive($key, false, $owner)?->publicVersion();
+        $definition = $version !== null ? $repository->find($key, $version, true, owner: $owner) : null;
+        if (! $definition) {
+            throw new NotFoundHttpException();
+        }
+
+        return response()->json(['data' => $this->serializeFormDefinition($request, $mutations, $definition)]);
     }
 
     public function revisions(Request $request, FormMutationService $mutations): JsonResponse
@@ -789,57 +698,84 @@ class FormManagementController
         ]);
     }
 
-    private function togglePublication(
+    private function mutate(
         Request $request,
         FormMutationService $mutations,
         IdempotencyService $idempotency,
-        string $key,
-        string $target,
+        string $action,
     ): JsonResponse {
-        $owner = $this->resolvedOwner($request, $target === 'publish' ? 'publish' : 'unpublish');
-        $payload = $request->all();
-        $hash = $idempotency->payloadHash($payload);
-        $endpoint = $target === 'publish' ? 'management.publish' : 'management.unpublish';
+        $creating = $action === 'create';
+        $key = $creating ? null : $this->routeRequired($request, 'key');
+        $owner = $this->resolvedOwner($request, $action);
+        $payload = $creating || $action === 'update' ? $this->validatedFormMutation($request, $creating) : $request->all();
+        $actor = $request->user();
+        $expected = $request->header('If-Match');
+        $token = $this->idempotencyKey($request);
+        $endpoint = 'management.' . $action;
+        $method = $request->method();
+        $hash = $idempotency->payloadHash([
+            $key, $owner?->toArray(), $actor?->getMorphClass(), $actor?->getKey(),
+            $request->path(), $expected, $payload,
+        ]);
+        $replay = static function () use ($idempotency, $token, $endpoint, $method, $hash): ?JsonResponse {
+            $result = $idempotency->replay($token, $endpoint, $method, $hash);
+
+            return $result ? response()->json($result['body'], (int) $result['status_code']) : null;
+        };
 
         try {
-            $replay = $idempotency->replay($this->idempotencyKey($request), $endpoint, 'POST', $hash);
+            return DB::transaction(function () use (
+                $request, $mutations, $idempotency, $action, $key, $owner, $actor, $payload,
+                $expected, $token, $endpoint, $method, $hash, $replay,
+            ): JsonResponse {
+                $current = $key === null ? null : $mutations->lock($key, $owner);
+                if ($response = $replay()) {
+                    return $response;
+                }
+                if ($current?->revision_id !== null && $expected === null) {
+                    return response()->json(['code' => 'revision_required', 'message' => 'If-Match is required.'], 428);
+                }
+                if ($current && $expected !== null && trim($expected, '"') !== $current->revision_id) {
+                    throw new FormConflictException('The working revision has changed.');
+                }
 
-            if ($replay !== null) {
-                return response()->json($replay['body'], (int) $replay['status_code']);
-            }
+                $definition = match ($action) {
+                    'create' => $mutations->create($payload, $actor, $owner),
+                    'update' => isset($payload['restore_version']) || isset($payload['discard_changes'])
+                        ? $mutations->restore($key, $payload['restore_version'] ?? null, $actor, $owner)
+                        : $mutations->patch($key, $payload, $actor, $owner),
+                    'publish' => $mutations->publish($key, $actor, $owner),
+                    'unpublish' => $mutations->unpublish($key, $actor, $owner),
+                };
+                if (in_array($action, ['create', 'update'], true) && $this->shouldAutoPublish($payload)) {
+                    $this->authorizeAction($request, 'publish', $owner);
+                    $definition = $mutations->publish($definition->key, $actor, $owner);
+                }
+                $body = [
+                    'data' => $this->serializeFormDefinition($request, $mutations, $definition),
+                    'meta' => ['replayed' => false],
+                ];
+                $status = $action === 'create' ? 201 : 200;
+                $idempotency->store(
+                    $token, $endpoint, $method, $definition->key, $hash, $status,
+                    $body, $definition->revision_id, $definition->version_number,
+                );
 
-            $definition = $target === 'publish'
-                ? $mutations->publish($key, $request->user(), $owner)
-                : $mutations->unpublish($key, $request->user(), $owner);
-
-            $data = $this->serializeFormDefinition($request, $mutations, $definition);
-            $body = [
-                'data' => $data,
-                'meta' => ['replayed' => false],
-            ];
-
-            $idempotency->store(
-                idempotencyKey: $this->idempotencyKey($request),
-                endpoint: $endpoint,
-                method: 'POST',
-                resourceKey: (string) $definition->key,
-                requestHash: $hash,
-                statusCode: 200,
-                responseBody: $body,
-                revisionId: (string) ($definition->revision_id ?? null),
-                versionNumber: (int) ($definition->version_number ?? 0),
-            );
+                return response()->json($body, $status);
+            });
         } catch (FormNotFoundException $exception) {
             throw new NotFoundHttpException($exception->getMessage(), $exception);
+        } catch (\Illuminate\Database\UniqueConstraintViolationException $exception) {
+            try {
+                return $replay() ?? throw $exception;
+            } catch (FormConflictException $conflict) {
+                throw new ConflictHttpException($conflict->getMessage(), $conflict);
+            }
         } catch (FormConflictException $exception) {
-            throw new ConflictHttpException($exception->getMessage(), $exception);
+            return response()->json(['code' => 'form_conflict', 'message' => $exception->getMessage()], 409);
         } catch (FormForgeException $exception) {
-            throw ValidationException::withMessages([
-                'form' => [$exception->getMessage()],
-            ]);
+            throw ValidationException::withMessages(['form' => [$exception->getMessage()]]);
         }
-
-        return response()->json($body);
     }
 
     private function idempotencyKey(Request $request): ?string
@@ -851,6 +787,9 @@ class FormManagementController
         }
 
         $value = trim($value);
+        if (mb_strlen($value) > 120) {
+            throw ValidationException::withMessages(['Idempotency-Key' => ['The key exceeds 120 characters.']]);
+        }
 
         return $value === '' ? null : $value;
     }
@@ -1009,9 +948,17 @@ class FormManagementController
             'submission_code_required' => ['sometimes', 'boolean'],
             'access_code' => ['sometimes', 'nullable', 'string', 'max:255'],
             'access_code_required' => ['sometimes', 'boolean'],
-            'fields' => ['sometimes', 'array'],
-            'pages' => ['sometimes', 'array'],
-            'conditions' => ['sometimes', 'array'],
+            'fields' => ['sometimes', 'array', 'list'],
+            'fields.*' => ['array'],
+            'pages' => ['sometimes', 'array', 'list'],
+            'pages.*' => ['array'],
+            'pages.*.fields' => ['sometimes', 'array', 'list'],
+            'pages.*.fields.*' => ['array'],
+            'pages.*.sections' => ['sometimes', 'array', 'list'],
+            'pages.*.sections.*' => ['array'],
+            'pages.*.sections.*.fields' => ['sometimes', 'array', 'list'],
+            'pages.*.sections.*.fields.*' => ['array'],
+            'conditions' => ['sometimes', 'array', 'list'],
             'drafts' => ['sometimes', 'array'],
             'drafts.enabled' => ['sometimes', 'boolean'],
             'category' => ['sometimes', 'nullable', 'string'],
@@ -1024,6 +971,11 @@ class FormManagementController
             'auto_publish' => ['sometimes', 'boolean'],
             'autoPublish' => ['sometimes', 'boolean'],
         ];
+
+        if (! $creating) {
+            $rules['restore_version'] = ['sometimes', 'required', 'string', 'prohibits:discard_changes'];
+            $rules['discard_changes'] = ['sometimes', 'accepted'];
+        }
 
         foreach (['schema', 'submission', 'upload', 'resolve', 'management', 'draft'] as $endpoint) {
             $prefix = 'api.' . $endpoint;
@@ -1039,6 +991,12 @@ class FormManagementController
 
         $validated = Validator::make($request->all(), $rules)->validate();
 
+        foreach (['pages', 'fields'] as $collection) {
+            if ($request->exists($collection)) {
+                $validated[$collection] = $request->input($collection);
+            }
+        }
+
         if ($request->exists('api')) {
             $validated['api'] = $request->input('api');
         }
@@ -1049,6 +1007,10 @@ class FormManagementController
 
         if ($request->exists('meta')) {
             $validated['meta'] = $request->input('meta');
+        }
+
+        if ((isset($validated['restore_version']) || isset($validated['discard_changes'])) && count($validated) !== 1) {
+            throw ValidationException::withMessages(['form' => ['Restore and discard must be separate operations.']]);
         }
 
         return $validated;
@@ -1156,6 +1118,12 @@ class FormManagementController
         }
         $column = $this->queryRouteColumn($resource, $field);
         $method = $boolean === 'or' ? 'orWhere' : 'where';
+        if ($resource === 'forms' && $field === 'is_published' && in_array($op, ['eq', 'neq'], true)) {
+            $published = $this->toBool($value) === ($op === 'eq');
+            $query->{$method}(fn (Builder $nested) => FormMutationService::filterPublication($nested, $published));
+
+            return;
+        }
         if ($column === null) {
             throw ValidationException::withMessages([
                 'route' => ["Unsupported field [{$field}] for resource [{$resource}]."],
